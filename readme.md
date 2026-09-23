@@ -47,12 +47,19 @@ curl -X POST http://localhost:9090/ping \
 
 返回success true则为正常
 ### 发布
-curl -X POST http://localhost:9090/deploy -H "Content-Type: application/json" -d '{
+`/deploy` 是内部接口，生产流量应使用 HTTPS；如果暂未启用 HTTPS，必须确保
+9090 端口只经过可信私网且不对公网开放。
+
+```bash
+curl -X POST http://localhost:9090/deploy \
+  -H "Content-Type: application/json" \
+  -d '{
   "platform": "vpn_projectName",
   "env": "test",
   "key": "scm-saas",
   "image": "your_image_name"
 }'
+```
 
 kubectl -n "$DEPLOY_NAMESPACE" set image deployment/"$DEPLOY_KEY" \
   "*=$IMAGE_VERSION" --record

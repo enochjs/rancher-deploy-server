@@ -1,12 +1,12 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # 传入参数
-PLATFORM=$1          # xinhee / shanshan
-DEPLOY_ENV=$2        # test / prod
-DEPLOY_KEY=$3        # deployment 名称
-IMAGE_VERSION=$4     # 镜像 tag 比如 registry/app:v1
-DEPLOY_NAMESPACE=$5  # 默认 web-cloud-test
+PLATFORM=${1:-}          # xinhee / shanshan
+DEPLOY_ENV=${2:-}        # test / prod
+DEPLOY_KEY=${3:-}        # deployment 名称
+IMAGE_VERSION=${4:-}     # 镜像 tag 比如 registry/app:v1
+DEPLOY_NAMESPACE=${5:-}  # 默认 web-cloud-test
 
 if [ -z "$PLATFORM" ] || [ -z "$DEPLOY_ENV" ] || [ -z "$DEPLOY_KEY" ] || [ -z "$IMAGE_VERSION" ]; then
   echo "参数不足，需要：PLATFORM DEPLOY_ENV DEPLOY_KEY IMAGE_VERSION"
@@ -37,7 +37,8 @@ if [ -z "$DEPLOY_NAMESPACE" ]; then
 fi
 
 # 动态选 kubeconfig
-KCFG="/kubeconfig/${PLATFORM}.${DEPLOY_ENV}.yml"
+KUBECONFIG_DIR=${KUBECONFIG_DIR:-/kubeconfig}
+KCFG="${KUBECONFIG_DIR}/${PLATFORM}.${DEPLOY_ENV}.yml"
 
 if [ ! -f "$KCFG" ]; then
   echo "kubeconfig 不存在: $KCFG"
@@ -51,9 +52,81 @@ echo "部署：deployment/$DEPLOY_KEY"
 echo "镜像：$IMAGE_VERSION"
 echo "部署 namespace：$DEPLOY_NAMESPACE"
 
-# 更新镜像
-# kubectl -n "$DEPLOY_NAMESPACE" set image deployment/"$DEPLOY_KEY" \
-#   "$DEPLOY_KEY"="$IMAGE_VERSION" --record
+if [ -n "${RUNTIME_ENV_KEYS:-}" ]; then
+  umask 077
+  RUNTIME_ENV_DIR=$(mktemp -d)
+  trap 'rm -rf "$RUNTIME_ENV_DIR"' EXIT
+  RUNTIME_SECRET_NAME="${DEPLOY_KEY}-runtime-env"
+  IFS=',' read -r -a RUNTIME_KEYS <<< "$RUNTIME_ENV_KEYS"
+  SECRET_FILE_ARGS=()
+
+  for RUNTIME_KEY in "${RUNTIME_KEYS[@]}"; do
+    if [[ ! "$RUNTIME_KEY" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+      echo "运行时环境变量名不合法"
+      exit 1
+    fi
+    if [[ "$RUNTIME_KEY" != "DATABASE_URL" && "$RUNTIME_KEY" != "APP_ENV" && "$RUNTIME_KEY" != "NODE_ENV" && ! "$RUNTIME_KEY" =~ ^DB_[A-Z0-9_]+$ ]]; then
+      echo "运行时环境变量不在白名单中"
+      exit 1
+    fi
+    if [ -z "${!RUNTIME_KEY+x}" ]; then
+      echo "运行时环境变量缺失"
+      exit 1
+    fi
+
+    RUNTIME_FILE="$RUNTIME_ENV_DIR/$RUNTIME_KEY"
+    printf '%s' "${!RUNTIME_KEY}" > "$RUNTIME_FILE"
+    SECRET_FILE_ARGS+=("--from-file=${RUNTIME_KEY}=${RUNTIME_FILE}")
+  done
+
+  kubectl -n "$DEPLOY_NAMESPACE" create secret generic "$RUNTIME_SECRET_NAME" \
+    "${SECRET_FILE_ARGS[@]}" \
+    --dry-run=client -o yaml |
+    kubectl -n "$DEPLOY_NAMESPACE" apply -f -
+
+  PREVIOUS_RUNTIME_ENV_KEYS=$(kubectl -n "$DEPLOY_NAMESPACE" get deployment/"$DEPLOY_KEY" \
+    -o jsonpath='{.spec.template.metadata.annotations.linkmore\.com/runtime-env-keys}')
+  REMOVE_ENV_ARGS=()
+  if [ -n "$PREVIOUS_RUNTIME_ENV_KEYS" ]; then
+    IFS=',' read -r -a PREVIOUS_RUNTIME_KEYS <<< "$PREVIOUS_RUNTIME_ENV_KEYS"
+    for PREVIOUS_RUNTIME_KEY in "${PREVIOUS_RUNTIME_KEYS[@]}"; do
+      if [[ ! "$PREVIOUS_RUNTIME_KEY" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+        continue
+      fi
+      if [[ "$PREVIOUS_RUNTIME_KEY" != "DATABASE_URL" && "$PREVIOUS_RUNTIME_KEY" != "APP_ENV" && "$PREVIOUS_RUNTIME_KEY" != "NODE_ENV" && ! "$PREVIOUS_RUNTIME_KEY" =~ ^DB_[A-Z0-9_]+$ ]]; then
+        continue
+      fi
+      case ",$RUNTIME_ENV_KEYS," in
+        *",$PREVIOUS_RUNTIME_KEY,"*) ;;
+        *) REMOVE_ENV_ARGS+=("${PREVIOUS_RUNTIME_KEY}-") ;;
+      esac
+    done
+  fi
+
+  if [ "${#REMOVE_ENV_ARGS[@]}" -gt 0 ]; then
+    kubectl -n "$DEPLOY_NAMESPACE" set env deployment/"$DEPLOY_KEY" \
+      --containers='*' \
+      "${REMOVE_ENV_ARGS[@]}"
+  fi
+
+  kubectl -n "$DEPLOY_NAMESPACE" set env deployment/"$DEPLOY_KEY" \
+    --containers='*' \
+    --from=secret/"$RUNTIME_SECRET_NAME"
+
+  RUNTIME_CHECKSUM=$(
+    for RUNTIME_KEY in "${RUNTIME_KEYS[@]}"; do
+      printf '%s\0' "$RUNTIME_KEY"
+      cat "$RUNTIME_ENV_DIR/$RUNTIME_KEY"
+      printf '\0'
+    done | sha256sum | awk '{print $1}'
+  )
+
+  kubectl -n "$DEPLOY_NAMESPACE" patch deployment/"$DEPLOY_KEY" \
+    --type=merge \
+    -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"linkmore.com/runtime-env-checksum\":\"$RUNTIME_CHECKSUM\",\"linkmore.com/runtime-env-keys\":\"$RUNTIME_ENV_KEYS\"}}}}}"
+fi
+
+# 更新镜像；前面的 Secret、环境变量或 checksum 更新失败时不会执行到这里。
 kubectl -n "$DEPLOY_NAMESPACE" set image deployment/"$DEPLOY_KEY" \
   "*=$IMAGE_VERSION" --record
 

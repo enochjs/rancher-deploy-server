@@ -5,39 +5,37 @@ import {
   Body,
   BadRequestException,
   InternalServerErrorException,
-} from '@nestjs/common';
-import { DockerService } from './docker.service';
-import { DeployDto } from './dto/deploy.dto';
-import { PingDto } from './dto/ping.dto';
+} from "@nestjs/common";
+import { DockerService } from "./docker.service";
+import { DeployDto } from "./dto/deploy.dto";
+import { PingDto } from "./dto/ping.dto";
 
 @Controller()
 export class AppController {
   constructor(private readonly dockerService: DockerService) {}
 
-  @Post('deploy')
+  @Post("deploy")
   async deploy(@Body() deployDto: DeployDto) {
-    const { platform, env, key, image, namespace } = deployDto;
+    const { platform, env, key, image, namespace, runtimeEnv } = deployDto;
+    const requestMetadata = {
+      platform,
+      env,
+      key,
+      image,
+      namespace,
+      runtimeEnvKeys: Object.keys(runtimeEnv ?? {}).sort(),
+    };
 
-    console.log('rancher:deploy deployDto', deployDto);
-    console.log('rancher:deploy platform', platform);
-    console.log('rancher:deploy env', env);
-    console.log('rancher:deploy key', key);
-    console.log('rancher:deploy image', image);
-    console.log('rancher:deploy namespace', namespace);
+    console.log("rancher:deploy request", requestMetadata);
 
     if (!platform || !env || !key || !image) {
-      console.log('rancher:deploy missing required fields: platform, env, key, image');
+      console.log(
+        "rancher:deploy missing required fields: platform, env, key, image",
+      );
       throw new BadRequestException({
-        error: 'missing required fields: platform, env, key, image',
+        error: "missing required fields: platform, env, key, image",
       });
     }
-
-    console.log('vpn_deploy: deployDto', deployDto);
-    console.log('vpn_deploy: platform', platform);
-    console.log('vpn_deploy: env', env);
-    console.log('vpn_deploy: key', key);
-    console.log('vpn_deploy: image', image);
-    console.log('vpn_deploy: namespace', namespace);
 
     const result = await this.dockerService.deployVpn(
       platform,
@@ -45,27 +43,22 @@ export class AppController {
       key,
       image,
       namespace,
+      runtimeEnv,
     );
 
-    console.log('rancher:deploy result', result);
-
     if (!result.success) {
-      console.log('vpn_deploy: result not success', result);
       // 容器不存在返回 400，部署失败返回 500
-      if (result.error?.includes('not running')) {
-        console.log('rancher:deploy error: not running', result.error);
+      if (result.error?.includes("not running")) {
         throw new BadRequestException({
           error: result.error,
         });
       }
-      console.log('rancher:deploy error: internal server error', result.error);
+      console.error("rancher:deploy failed", requestMetadata);
       throw new InternalServerErrorException({
         success: false,
-        error: result.error,
+        error: "deploy failed",
       });
     }
-
-    console.log('rancher:deploy success', result.output);
 
     return {
       success: true,
@@ -73,20 +66,20 @@ export class AppController {
     };
   }
 
-  @Post('ping')
+  @Post("ping")
   async ping(@Body() pingDto: PingDto) {
     const { platform } = pingDto;
 
     if (!platform) {
       throw new BadRequestException({
-        error: 'missing platform',
+        error: "missing platform",
       });
     }
 
     const result = await this.dockerService.pingVpn(platform);
 
     // 容器不存在返回 400，其他情况返回 200（根据原 Python 代码逻辑）
-    if (!result.success && result.error?.includes('not running')) {
+    if (!result.success && result.error?.includes("not running")) {
       throw new BadRequestException({
         success: false,
         error: result.error,
@@ -94,7 +87,7 @@ export class AppController {
     }
 
     // 解析错误返回 500
-    if (!result.success && result.error?.includes('cannot parse')) {
+    if (!result.success && result.error?.includes("cannot parse")) {
       throw new InternalServerErrorException({
         success: false,
         error: result.error,
@@ -109,8 +102,8 @@ export class AppController {
     };
   }
 
-  @Get('health')
+  @Get("health")
   health() {
-    return 'ok';
+    return "ok";
   }
 }
