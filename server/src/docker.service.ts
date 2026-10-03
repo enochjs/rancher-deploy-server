@@ -2,7 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { execFile } from "child_process";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { isAllowedRuntimeEnvKey } from "./dto/deploy.dto";
+import { isValidRuntimeEnvKey } from "./dto/deploy.dto";
 
 type CommandOptions = {
   maxBuffer: number;
@@ -76,16 +76,21 @@ export class DockerService {
 
     const platformName = platform.replace("vpn_", "");
     const runtimeKeys = Object.keys(runtimeEnv ?? {}).sort();
-    if (runtimeKeys.some((key) => !isAllowedRuntimeEnvKey(key))) {
+    if (runtimeKeys.some((key) => !isValidRuntimeEnvKey(key))) {
       return { success: false, error: "deploy failed" };
     }
 
+    // 用独立传输变量承载私有值，避免 PATH 等应用变量覆盖部署进程。
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
     const args = ["exec"];
     if (runtimeKeys.length > 0) {
       args.push("-e", "RUNTIME_ENV_KEYS");
-      for (const key of runtimeKeys) {
-        args.push("-e", key);
-      }
+      childEnv.RUNTIME_ENV_KEYS = runtimeKeys.join(",");
+      runtimeKeys.forEach((key, index) => {
+        const transportKey = `LINKMORE_RUNTIME_ENV_${index}`;
+        args.push("-e", transportKey);
+        childEnv[transportKey] = runtimeEnv[key];
+      });
     }
     args.push(
       dockerName,
@@ -98,20 +103,11 @@ export class DockerService {
       namespace ?? "",
     );
 
-    const childEnv =
-      runtimeKeys.length > 0
-        ? {
-            ...process.env,
-            RUNTIME_ENV_KEYS: runtimeKeys.join(","),
-            ...runtimeEnv,
-          }
-        : undefined;
-
     try {
       const { stdout } = await this.runFile("docker", args, {
         maxBuffer: 10 * 1024 * 1024, // 10MB
         timeout: 1200000, // 20 minutes
-        env: childEnv,
+        env: runtimeKeys.length > 0 ? childEnv : undefined,
       });
       return {
         success: true,

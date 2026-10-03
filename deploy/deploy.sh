@@ -60,22 +60,20 @@ if [ -n "${RUNTIME_ENV_KEYS:-}" ]; then
   IFS=',' read -r -a RUNTIME_KEYS <<< "$RUNTIME_ENV_KEYS"
   SECRET_FILE_ARGS=()
 
-  for RUNTIME_KEY in "${RUNTIME_KEYS[@]}"; do
-    if [[ ! "$RUNTIME_KEY" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+  for RUNTIME_INDEX in "${!RUNTIME_KEYS[@]}"; do
+    RUNTIME_KEY="${RUNTIME_KEYS[$RUNTIME_INDEX]}"
+    RUNTIME_VALUE_KEY="LINKMORE_RUNTIME_ENV_${RUNTIME_INDEX}"
+    if [[ ! "$RUNTIME_KEY" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
       echo "运行时环境变量名不合法"
       exit 1
     fi
-    if [[ "$RUNTIME_KEY" != "DATABASE_URL" && "$RUNTIME_KEY" != "APP_ENV" && "$RUNTIME_KEY" != "NODE_ENV" && ! "$RUNTIME_KEY" =~ ^DB_[A-Z0-9_]+$ ]]; then
-      echo "运行时环境变量不在白名单中"
-      exit 1
-    fi
-    if [ -z "${!RUNTIME_KEY+x}" ]; then
+    if [ -z "${!RUNTIME_VALUE_KEY+x}" ]; then
       echo "运行时环境变量缺失"
       exit 1
     fi
 
     RUNTIME_FILE="$RUNTIME_ENV_DIR/$RUNTIME_KEY"
-    printf '%s' "${!RUNTIME_KEY}" > "$RUNTIME_FILE"
+    printf '%s' "${!RUNTIME_VALUE_KEY}" > "$RUNTIME_FILE"
     SECRET_FILE_ARGS+=("--from-file=${RUNTIME_KEY}=${RUNTIME_FILE}")
   done
 
@@ -90,10 +88,7 @@ if [ -n "${RUNTIME_ENV_KEYS:-}" ]; then
   if [ -n "$PREVIOUS_RUNTIME_ENV_KEYS" ]; then
     IFS=',' read -r -a PREVIOUS_RUNTIME_KEYS <<< "$PREVIOUS_RUNTIME_ENV_KEYS"
     for PREVIOUS_RUNTIME_KEY in "${PREVIOUS_RUNTIME_KEYS[@]}"; do
-      if [[ ! "$PREVIOUS_RUNTIME_KEY" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
-        continue
-      fi
-      if [[ "$PREVIOUS_RUNTIME_KEY" != "DATABASE_URL" && "$PREVIOUS_RUNTIME_KEY" != "APP_ENV" && "$PREVIOUS_RUNTIME_KEY" != "NODE_ENV" && ! "$PREVIOUS_RUNTIME_KEY" =~ ^DB_[A-Z0-9_]+$ ]]; then
+      if [[ ! "$PREVIOUS_RUNTIME_KEY" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
         continue
       fi
       case ",$RUNTIME_ENV_KEYS," in
@@ -109,9 +104,32 @@ if [ -n "${RUNTIME_ENV_KEYS:-}" ]; then
       "${REMOVE_ENV_ARGS[@]}"
   fi
 
-  kubectl -n "$DEPLOY_NAMESPACE" set env deployment/"$DEPLOY_KEY" \
-    --containers='*' \
-    --from=secret/"$RUNTIME_SECRET_NAME"
+  # 显式指定名称，避免 kubectl --from=secret 将小写变量转成大写。
+  RUNTIME_CONTAINER_NAMES=$(kubectl -n "$DEPLOY_NAMESPACE" get deployment/"$DEPLOY_KEY" \
+    -o jsonpath='{.spec.template.spec.containers[*].name}')
+  if [ -z "$RUNTIME_CONTAINER_NAMES" ]; then
+    echo "部署没有可注入环境变量的容器"
+    exit 1
+  fi
+  RUNTIME_PATCH_FILE="$RUNTIME_ENV_DIR/env-patch.json"
+  {
+    printf '{"spec":{"template":{"spec":{"containers":['
+    CONTAINER_SEPARATOR=""
+    for RUNTIME_CONTAINER_NAME in $RUNTIME_CONTAINER_NAMES; do
+      printf '%s{"name":"%s","env":[' "$CONTAINER_SEPARATOR" "$RUNTIME_CONTAINER_NAME"
+      ENV_SEPARATOR=""
+      for RUNTIME_KEY in "${RUNTIME_KEYS[@]}"; do
+        printf '%s{"name":"%s","value":null,"valueFrom":{"configMapKeyRef":null,"fieldRef":null,"resourceFieldRef":null,"secretKeyRef":{"name":"%s","key":"%s","optional":false}}}' \
+          "$ENV_SEPARATOR" "$RUNTIME_KEY" "$RUNTIME_SECRET_NAME" "$RUNTIME_KEY"
+        ENV_SEPARATOR=","
+      done
+      printf ']}'
+      CONTAINER_SEPARATOR=","
+    done
+    printf ']}}}}'
+  } > "$RUNTIME_PATCH_FILE"
+  kubectl -n "$DEPLOY_NAMESPACE" patch deployment/"$DEPLOY_KEY" \
+    --type=strategic --patch-file="$RUNTIME_PATCH_FILE"
 
   RUNTIME_CHECKSUM=$(
     for RUNTIME_KEY in "${RUNTIME_KEYS[@]}"; do

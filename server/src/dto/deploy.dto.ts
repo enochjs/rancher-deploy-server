@@ -1,3 +1,4 @@
+import { Transform, Type } from "class-transformer";
 import {
   IsString,
   IsNotEmpty,
@@ -13,22 +14,13 @@ import {
 export const MAX_RUNTIME_ENV_VARIABLES = 32;
 export const MAX_RUNTIME_ENV_KEY_LENGTH = 64;
 export const MAX_RUNTIME_ENV_VALUE_LENGTH = 8192;
-export const RUNTIME_ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+export const RUNTIME_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const REQUIRED_DATABASE_KEYS = [
-  "DB_HOST",
-  "DB_PORT",
-  "DB_NAME",
-  "DB_USER",
-  "DB_PASSWORD",
-];
-
-export function isAllowedRuntimeEnvKey(key: string): boolean {
+export function isValidRuntimeEnvKey(key: string): boolean {
   return (
-    key === "DATABASE_URL" ||
-    key === "APP_ENV" ||
-    key === "NODE_ENV" ||
-    /^DB_[A-Z0-9_]+$/.test(key)
+    key.length <= MAX_RUNTIME_ENV_KEY_LENGTH &&
+    key === key.trim() &&
+    RUNTIME_ENV_NAME_PATTERN.test(key)
   );
 }
 
@@ -48,10 +40,7 @@ class RuntimeEnvConstraint implements ValidatorConstraintInterface {
     for (const key of keys) {
       const runtimeValue = runtimeEnv[key];
       if (
-        key.length === 0 ||
-        key.length > MAX_RUNTIME_ENV_KEY_LENGTH ||
-        !RUNTIME_ENV_NAME_PATTERN.test(key) ||
-        !isAllowedRuntimeEnvKey(key) ||
+        !isValidRuntimeEnvKey(key) ||
         typeof runtimeValue !== "string" ||
         runtimeValue.length > MAX_RUNTIME_ENV_VALUE_LENGTH ||
         runtimeValue.includes("\0")
@@ -60,16 +49,11 @@ class RuntimeEnvConstraint implements ValidatorConstraintInterface {
       }
     }
 
-    return (
-      Object.prototype.hasOwnProperty.call(runtimeEnv, "DATABASE_URL") ||
-      REQUIRED_DATABASE_KEYS.every((key) =>
-        Object.prototype.hasOwnProperty.call(runtimeEnv, key),
-      )
-    );
+    return true;
   }
 
   defaultMessage(_args: ValidationArguments): string {
-    return "runtimeEnv contains invalid or incomplete runtime variables";
+    return "runtimeEnv contains invalid runtime variables";
   }
 }
 
@@ -94,6 +78,9 @@ export class DeployDto {
   @IsOptional()
   namespace?: string;
 
+  // 环境变量按原始键值映射处理，避免 constructor 等名字被 DTO 转换器吞掉。
+  @Type(() => Object)
+  @Transform(({ obj }) => obj.runtimeEnv, { toClassOnly: true })
   @ValidateIf((_object, value) => value !== undefined)
   @IsObject()
   @Validate(RuntimeEnvConstraint)

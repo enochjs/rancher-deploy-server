@@ -1,3 +1,5 @@
+import "reflect-metadata";
+import { DeployValidationPipe } from "../deploy-validation.pipe";
 import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { DeployDto } from "./deploy.dto";
@@ -15,7 +17,7 @@ async function validateRequest(input: Record<string, unknown>) {
 }
 
 describe("DeployDto runtimeEnv", () => {
-  it("accepts an allowed database field set", async () => {
+  it("accepts a database field set", async () => {
     const errors = await validateRequest({
       ...baseRequest,
       runtimeEnv: {
@@ -47,7 +49,13 @@ describe("DeployDto runtimeEnv", () => {
 
   it.each([
     [{ "DB-PASSWORD": "secret" }, "invalid variable name"],
-    [{ SECRET_TOKEN: "secret" }, "non-whitelisted variable"],
+    [{ "": "secret" }, "empty variable name"],
+    [{ "1TOKEN": "secret" }, "leading digit"],
+    [{ "TOKEN\n": "secret" }, "trailing newline"],
+    [{ ["X".repeat(65)]: "secret" }, "overlong variable name"],
+    [[], "array"],
+    [null, "null"],
+    [{}, "empty runtime environment"],
     [{ DB_PASSWORD: 123 }, "non-string value"],
     [{ DATABASE_URL: "postgresql://db/customer\0secret" }, "NUL value"],
   ])("rejects %s (%s)", async (runtimeEnv, _reason) => {
@@ -56,7 +64,7 @@ describe("DeployDto runtimeEnv", () => {
     expect(errors).not.toHaveLength(0);
   });
 
-  it("rejects a partial database field set", async () => {
+  it("accepts partial database fields without application-specific validation", async () => {
     const errors = await validateRequest({
       ...baseRequest,
       runtimeEnv: {
@@ -67,7 +75,43 @@ describe("DeployDto runtimeEnv", () => {
       },
     });
 
-    expect(errors).not.toHaveLength(0);
+    expect(errors).toHaveLength(0);
+  });
+
+  it("accepts application and custom variables without a database", async () => {
+    const errors = await validateRequest({
+      ...baseRequest,
+      runtimeEnv: {
+        H5_PUBLIC_ORIGIN: "https://lms.example.com/",
+        H5_PC_ORIGIN: "https://gw.example.com/",
+        H5_CURSOR_KEYS: '{"current":"key"}',
+        custom_token: "custom-secret",
+        EMPTY_VALUE: "",
+        PATH: "/app/bin",
+        RUNTIME_ENV_KEYS: "application-value",
+      },
+    });
+    expect(errors).toHaveLength(0);
+  });
+
+  it("preserves environment keys that match object prototype properties", async () => {
+    const runtimeEnv = Object.fromEntries([
+      ["__proto__", "literal-value"],
+      ["constructor", "literal-constructor"],
+    ]);
+    const dto = await new DeployValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }).transform(
+      { ...baseRequest, runtimeEnv },
+      { type: "body", metatype: DeployDto },
+    );
+    expect(Object.keys(dto.runtimeEnv).sort()).toEqual([
+      "__proto__",
+      "constructor",
+    ]);
+    expect(await validate(dto)).toHaveLength(0);
   });
 
   it("rejects more than 32 variables and values longer than 8192 characters", async () => {
