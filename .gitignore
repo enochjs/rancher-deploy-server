@@ -9,3 +9,5 @@ kubectl
 
 docker-cli/
 docker-compose/docker-compose.yml
+
+rancher-ca
