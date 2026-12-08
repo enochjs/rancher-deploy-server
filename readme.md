@@ -1,4 +1,29 @@
 
+### 按站点和环境更新 Rancher token
+
+在运维工作站的本仓库运行以下命令。第一条检查杉杉测试环境的配置、VPN 路由和 Rancher HTTPS 连接；第二条登录同一站点并更新发布凭据。
+
+```sh
+python3 -B scripts/rotate_rancher_token.py shanshan test --check
+python3 -B scripts/rotate_rancher_token.py shanshan test
+```
+
+命令使用已有 SSH 别名 `linkmore-server`，打包机仓库为 `/home/linkmore/workspace/rancher-deploy-server`。默认凭据文件为 `~/enochjs/ai/codex-skills/lm-devops-skill/.env`，可通过 `--env-file` 指定。各站点按 `<站点>_RANCHER_<环境>_URL`、`_USERNAME`、`_PASSWORD` 配置，键名使用大写；URL 为 Rancher 的 HTTPS 根地址。账号、密码只在实际轮换时通过 SSH 标准输入传给打包机。
+
+| 已配置目标 | 可用环境 | 发布网络 |
+| --- | --- | --- |
+| `bettas` | `test`、`prod` | 默认容器 |
+| `shanshan` | `test`、`prod` | 杉杉 VPN |
+| `tangshi` | `prod` | 默认容器 |
+
+`stage` 映射到 `test`，`main` 映射到 `prod`。同站点同环境的服务共用一个 token。`xinhee` 还需配置对应环境的 Rancher 凭据与信任信息。现有 `saas` 环境使用客户端证书。
+
+脚本根据 `configs/config.json` 选择发布容器并核实 kubeconfig 的宿主机挂载。预检只请求 Rancher 的 `/ping`。实际更新时，脚本登录对应 Rancher，为当前集群申请 kubeconfig，用候选 token 读取目标环境的 Deployment，再按当前上下文定位用户，原子替换该用户的 token 值。成功会回读文件。输出 `updated` 表示已更换，`unchanged` 表示 Rancher 返回了同一枚可用 token，`checked` 表示预检通过。
+
+杉杉测试环境的登录地址和发布地址不同。这一对地址单独登记在打包机的 `configs/rancher-aliases.json`。脚本经 VPN 连接部署文件中的地址，用杉杉测试 CA 验证同一张证书同时覆盖两个地址，再通过可达的发布入口登录。其他站点使用严格同源匹配。
+
+已登记站点的公钥指纹位于工作站的 `configs/rancher-pins.json`，各自的公开 CA 位于打包机的 `configs/rancher-ca/`。公钥变化时，脚本走相同发布线路，用该站点登记的 CA 核对新证书的签名、有效期和访问地址，然后用新指纹建立 HTTPS 连接。实际更新成功后自动记住新指纹。若站点连同根 CA 也更换，需要通过可信管理渠道重新登记。VPN 中断、账号失效等故障会报告对应的失败阶段。
+
 ### 添加kubeconfig配置
 1. 登录rancher 找到对应的project 右上角 copy kubeConfig clipboard
 2. 文件命名规范，projectName.env.yml

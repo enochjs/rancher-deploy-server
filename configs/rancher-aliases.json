@@ -1,0 +1,6 @@
+{
+  "shanshan.test": {
+    "login_origin": "https://192.168.2.112:32283",
+    "deploy_origin": "https://192.168.2.111:32283"
+  }
+}
